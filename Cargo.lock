@@ -126,8 +126,8 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "wayhouse-plugin-abi"
-version = "0.3.0"
-source = "git+https://github.com/wayhouse-proxy/wayhouse?rev=3bf309383de17c5f986a1955e552e3eda5de27f5#3bf309383de17c5f986a1955e552e3eda5de27f5"
+version = "0.4.0"
+source = "git+https://github.com/wayhouse-proxy/wayhouse?rev=8244c23f52f3a625061cfb18059df2137f8743fc#8244c23f52f3a625061cfb18059df2137f8743fc"
 
 [[package]]
 name = "zmij"
