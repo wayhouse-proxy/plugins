@@ -6,10 +6,11 @@ name: Release
 # generator refuses a changed sha256 for a version it already lists. To ship a change,
 # bump the version in the plugin's Cargo.toml, merge, run this. `selftest` is never published.
 #
-# Signing: set the repository secrets MINISIGN_SECRET_KEY (the secret key file's contents)
-# and MINISIGN_PASSWORD. This is the same key the sniffers repository signs with. Without
-# them the job fails; pass `unsigned: true` for a dry run (the job summary says so).
-# The signature's trusted comment is `wayhouse-v1 plugin <name> <version> <abi> <sha256>`
+# Signing: set the repository secret SIGNING_KEY (the one line `wayhouse-registry-gen keygen`
+# writes to its secret file: an ML-DSA-65 key, the same one the sniffers repository signs
+# with; the Ed25519 minisign key is retired). Without it the job fails; pass `unsigned: true`
+# for a dry run (the job summary says so).
+# The signed claim is `wayhouse-v1 plugin <name> <version> <abi> <sha256>`
 # (`scripts/registry.py claim`); wayhouse refuses a signature without it.
 
 on:
@@ -65,12 +66,12 @@ jobs:
           fi
       - name: Require the signing key
         env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          WAYHOUSE_SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           ALLOW_UNSIGNED: ${{ inputs.unsigned }}
         run: |
           # Releases are immutable: a version published unsigned can never be signed later.
-          if [ -z "$MINISIGN_SECRET_KEY" ] && [ "$ALLOW_UNSIGNED" != true ]; then
-            echo "::error::MINISIGN_SECRET_KEY is empty; refusing to publish unsigned (re-run with unsigned=true for a dry run)"
+          if [ -z "$WAYHOUSE_SIGNING_KEY" ] && [ "$ALLOW_UNSIGNED" != true ]; then
+            echo "::error::SIGNING_KEY is empty; refusing to publish unsigned (re-run with unsigned=true for a dry run)"
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
@@ -118,27 +119,13 @@ jobs:
             cfg=$(ls "plugins/${name//_/-}/check-config.json" 2>/dev/null || true)
             wayhouse-plugin-check "$f" $cfg
           done
-      - name: Install minisign (only when a signing key is configured)
-        env:
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-        run: |
-          if [ -n "$MINISIGN_SECRET_KEY" ]; then
-            sudo apt-get update && sudo apt-get install -y minisign
-          fi
       - name: Create releases
         env:
           GH_TOKEN: ${{ github.token }}
-          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
-          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+          WAYHOUSE_SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
           set -euo pipefail
           mkdir -p dist
-          key=
-          if [ -n "$MINISIGN_SECRET_KEY" ]; then
-            key=$(mktemp); chmod 600 "$key"
-            printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
-            trap 'rm -f "$key"' EXIT
-          fi
           for name in ${{ steps.pick.outputs.names }}; do
             version=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["package"]["version"])' "plugins/$name/Cargo.toml")
             tag="$name-v$version"
@@ -151,15 +138,15 @@ jobs:
             fi
             cp "dist-new/$name/"* "dist/$name/"
             assets=("dist/$name/$name.wasm")
-            if [ -n "$key" ]; then
-              # The trusted comment names the artifact (name, version, ABI, sha256), so a
+            if [ -n "$WAYHOUSE_SIGNING_KEY" ]; then
+              # The claim names the artifact (name, version, ABI, sha256), so a
               # signature cannot be replayed under another name or version (#594).
               claim=$(python3 scripts/registry.py claim "$name" "$version" "dist/$name/$name.wasm")
-              printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$key" -t "$claim" -m "dist/$name/$name.wasm" -x "dist/$name/$name.wasm.minisig"
-              assets+=("dist/$name/$name.wasm.minisig")
+              wayhouse-registry-gen sign --claim "$claim" --in "dist/$name/$name.wasm" --out "dist/$name/$name.wasm.sig"
+              assets+=("dist/$name/$name.wasm.sig")
               echo "- $tag: signed" >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "- $tag: **unsigned** (no MINISIGN_SECRET_KEY secret)" >> "$GITHUB_STEP_SUMMARY"
+              echo "- $tag: **unsigned** (no SIGNING_KEY secret)" >> "$GITHUB_STEP_SUMMARY"
             fi
             gh release create "$tag" "${assets[@]}" --target "$GITHUB_SHA" --title "$name $version" \
               --notes "Plugin \`$name\` $version. sha256 \`$(sha256sum "dist/$name/$name.wasm" | cut -d' ' -f1)\`."
