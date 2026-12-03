@@ -6,10 +6,14 @@ name: Release
 # generator refuses a changed sha256 for a version it already lists. To ship a change,
 # bump the version in the plugin's Cargo.toml, merge, run this. `selftest` is never published.
 #
-# Signing: set the repository secret SIGNING_KEY (the one line `wayhouse-registry-gen keygen`
-# writes to its secret file: an ML-DSA-65 key, the same one the sniffers repository signs
-# with; the Ed25519 minisign key is retired). Without it the job fails; pass `unsigned: true`
-# for a dry run (the job summary says so).
+# Signing: SIGNING_KEY is a secret of the `release` environment of this repository (required
+# reviewer, deployment branch main only), not a plain repository secret: any workflow a branch
+# pusher edits can read the latter. It is the one line `wayhouse-registry-gen keygen` writes to
+# its secret file (an ML-DSA-65 key, the same one the sniffers repository signs with; the Ed25519
+# minisign key is retired). Without it the job fails; pass `unsigned: true` for a dry run (the job
+# summary says so). Before anything is signed, `.github/signing-key.pub` must equal the key wayhouse
+# pins (`scripts/check_signing_key.py`), and every new signature is checked against that key before
+# its release is created: published releases are immutable, so a wrong secret has to stop here.
 # The signed claim is `wayhouse-v1 plugin <name> <version> <abi> <sha256>`
 # (`scripts/registry.py claim`); wayhouse refuses a signature without it.
 
@@ -42,6 +46,7 @@ jobs:
     name: release
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    environment: release   # holds SIGNING_KEY; required reviewer, main only
     permissions:
       contents: write   # create releases and push the index.json branch
       pull-requests: write   # open the index.json pull request and queue it
@@ -64,6 +69,14 @@ jobs:
             echo "::error::ci-ok is '$state' on $GITHUB_SHA; wait for CI to pass on this commit before releasing"
             exit 1
           fi
+      - name: The signing key committed here is the one wayhouse pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/wayhouse-proxy/wayhouse/contents/crates/wayhouse-ui/src/registry_keys.rs \
+            -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/registry_keys.rs"
+          python3 scripts/check_signing_key.py "$RUNNER_TEMP/registry_keys.rs"
       - name: Require the signing key
         env:
           WAYHOUSE_SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
@@ -143,6 +156,9 @@ jobs:
               # signature cannot be replayed under another name or version (#594).
               claim=$(python3 scripts/registry.py claim "$name" "$version" "dist/$name/$name.wasm")
               wayhouse-registry-gen sign --claim "$claim" --in "dist/$name/$name.wasm" --out "dist/$name/$name.wasm.sig"
+              # The pinned key must accept what was just signed, before a release exists.
+              wayhouse-registry-gen verify-sig --key "$(cat .github/signing-key.pub)" --claim "$claim" \
+                --in "dist/$name/$name.wasm" --sig "dist/$name/$name.wasm.sig"
               assets+=("dist/$name/$name.wasm.sig")
               echo "- $tag: signed" >> "$GITHUB_STEP_SUMMARY"
             else
