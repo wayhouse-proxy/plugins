@@ -1,0 +1,44 @@
+name: Check signing key
+
+# Proves that the SIGNING_KEY secret of the `release` environment is the private half of the key
+# wayhouse pins, without publishing anything: it signs a dummy payload and verifies the signature
+# against `.github/signing-key.pub`. It creates no tag, release or pull request and prints no
+# secret. Run it from the Actions tab on main after changing the secret (the environment's
+# required reviewer has to approve the run, like a release).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: release   # holds SIGNING_KEY; required reviewer, main only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: ./.github/actions/registry-gen
+      - name: The signing key committed here is the one wayhouse pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/wayhouse-proxy/wayhouse/contents/crates/wayhouse-ui/src/registry_keys.rs \
+            -H 'Accept: application/vnd.github.raw' > "$RUNNER_TEMP/registry_keys.rs"
+          python3 scripts/check_signing_key.py "$RUNNER_TEMP/registry_keys.rs"
+      - name: Sign a dummy payload with SIGNING_KEY and verify it against the pinned key
+        env:
+          WAYHOUSE_SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$WAYHOUSE_SIGNING_KEY" ] || { echo "::error::SIGNING_KEY is empty in the release environment"; exit 1; }
+          printf 'signing key check %s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/payload"
+          claim="wayhouse-v1 key-check $GITHUB_RUN_ID"
+          wayhouse-registry-gen sign --claim "$claim" --in "$RUNNER_TEMP/payload" --out "$RUNNER_TEMP/payload.sig"
+          wayhouse-registry-gen verify-sig --key "$(cat .github/signing-key.pub)" --claim "$claim" \
+            --in "$RUNNER_TEMP/payload" --sig "$RUNNER_TEMP/payload.sig"
+          echo "SIGNING_KEY signs for the pinned public key" >> "$GITHUB_STEP_SUMMARY"
