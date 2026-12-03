@@ -6,7 +6,7 @@
     registry.py verify index.json                    re-check an index file
 
 `stage` needs `cargo build --release --target wasm32-unknown-unknown --workspace` first.
-A staged dir is `<name>/<name>.wasm` plus `<name>.wasm.minisig` when signed. `generate` also
+A staged dir is `<name>/<name>.wasm` plus `<name>.wasm.sig` when signed. `generate` also
 reads the plugin's Cargo.toml and manifest.json from the repo, and refuses to change a
 version that the existing --out file already lists (published versions are immutable).
 Stdlib only, so the release job needs nothing built.
@@ -201,7 +201,7 @@ def generate(args):
         name = d.name
         cname, version, desc, lic = crate(root, name)
         data = (d / f"{name}.wasm").read_bytes()
-        sig = d / f"{name}.wasm.minisig"
+        sig = d / f"{name}.wasm.sig"
         url = f"{args.base_url.rstrip('/')}/{name}-v{version}/{name}.wasm"
         v = {
             "version": version,
@@ -211,7 +211,7 @@ def generate(args):
             "size": len(data),
         }
         if sig.is_file():
-            v["signature_url"] = url + ".minisig"
+            v["signature_url"] = url + ".sig"
         mf = root / "plugins" / name / "manifest.json"
         if mf.is_file():
             schema = json.loads(mf.read_text()).get("options")
@@ -308,7 +308,7 @@ def verify(args):
 
 
 def claim(args):
-    """Print the minisign trusted comment wayhouse requires: it names the signed artifact."""
+    """Print the claim wayhouse requires in a signature: it names the signed artifact."""
     data = args.wasm.read_bytes()
     print(f"wayhouse-v1 plugin {args.name} {args.version} {wasm_abi(data)} {hashlib.sha256(data).hexdigest()}")
     return 0

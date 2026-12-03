@@ -91,12 +91,12 @@ class T(unittest.TestCase):
             d = t / "dist/demo"
             d.mkdir(parents=True)
             (d / "demo.wasm").write_bytes(WASM)
-            (d / "demo.wasm.minisig").write_text("sig")
+            (d / "demo.wasm.sig").write_text("sig")
             old = {"schema": 1, "kind": "plugin", "name": "x", "plugins": [{
                 "name": "demo", "description": "d", "license": "MIT", "homepage": "https://x.test",
                 "categories": ["other"], "tags": [], "latest": "0.1.0", "abi": "0.2", "signed": True, "updated": "2026-11-01",
                 "versions": [{"version": "0.1.0", "abi": "0.2", "url": "https://x.test/demo-v0.1.0/demo.wasm",
-                              "sha256": "0" * 64, "size": 1, "signature_url": "https://x.test/demo-v0.1.0/demo.wasm.minisig"}]}]}
+                              "sha256": "0" * 64, "size": 1, "signature_url": "https://x.test/demo-v0.1.0/demo.wasm.sig"}]}]}
             out = t / "index.json"
             out.write_text(json.dumps(old))
             cmd = [sys.executable, str(HERE / "registry.py"), "--root", str(root), "generate",
