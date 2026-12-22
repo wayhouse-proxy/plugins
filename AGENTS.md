@@ -4,7 +4,7 @@ Guidance for any AI coding agent working in this repository, following the [agen
 
 ## What this repo is
 
-The official **plugins** for [wayhouse](https://github.com/wayhouse-proxy/wayhouse): WASM modules that react to a trigger (today: a timer) and act only through capabilities an operator approved. They are not *sniffers* (those live in [`wayhouse-proxy/sniffers`](https://github.com/wayhouse-proxy/sniffers) and run on the data path). The plugin host, the ABI crate (`wayhouse-plugin-abi`) and the conformance checker (`wayhouse-plugin-check`) live in the wayhouse repository; this repo only holds plugins. Design: `docs/plugins.md` and `docs/superpowers/specs/` in wayhouse.
+The official **plugins** for [wayhouse](https://github.com/wayhouse-proxy/wayhouse): WASM modules that react to a trigger (today: a timer) and act only through capabilities an operator approved. They are not *sniffers* (those live in [`wayhouse-proxy/sniffers`](https://github.com/wayhouse-proxy/sniffers) and run on the data path). The plugin host, the ABI crate (`wayhouse-plugin-abi`) and the conformance checker (`wayhouse-plugin-check`) live in the wayhouse repository; this repo only holds plugins. Design: `docs/plugins.md` in wayhouse.
 
 ## Layout
 
@@ -49,5 +49,5 @@ wayhouse-plugin-check target/wasm32-unknown-unknown/release/<name>.wasm
 
 - Work on a branch, never directly on `main`.
 - PR titles are conventional commits (`feat(selftest): ...`, `fix: ...`, `docs: ...`); the PR title becomes the squash commit message.
-- `main` is protected by a merge queue: once CI is green, queue with `gh pr merge <N> --squash --auto`. The required check is `ci-ok`.
+- `main` is protected by a merge queue: once CI is green (and, for code, a reviewer has approved), queue with `gh pr merge <N> --squash --auto`. The required check is `ci-ok`.
 - Docs-only PRs need no extra review once CI is green; code PRs get a human review.
