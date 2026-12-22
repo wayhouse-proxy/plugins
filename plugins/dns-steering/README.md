@@ -14,7 +14,7 @@ capability (wayhouse 0.6, plugin ABI 0.4) every 30 seconds.
 | `ttl` | Record TTL in seconds, 60 to 3600 (default 60). |
 | `hold_down_secs` | A new or returning node must be up this long before it is published (default 300; the first run publishes at once). |
 | `down_after_ticks` | A published node is removed after this many consecutive 30 s ticks down (default 2). |
-| `max_removal_percent` | One tick removes at most this share of the published nodes, those down longest first (at least one), never the last one, and nothing at all while none of the published nodes is up (default 50). |
+| `max_removal_percent` | One tick removes at most this share of the published nodes, those down longest first (at least one), never the last one, and nothing at all while none of the published nodes is up (default 50). A down node also stays while some name that lists its region has no node up in any of its listed regions (a name such as `eu,us` may move to `us` when `eu` is down, a name that lists only `eu` keeps its addresses). |
 
 The secret `CLOUDFLARE_API_TOKEN` is sent only to `api.cloudflare.com`. Create a token scoped
 to **one zone** with `Zone > DNS > Edit` (nothing else) and set it as the plugin's secret.

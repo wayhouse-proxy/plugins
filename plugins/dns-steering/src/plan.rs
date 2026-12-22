@@ -5,7 +5,8 @@
 //! (the very first run joins every up node at once); a published node leaves after
 //! `down_after_ticks` consecutive down ticks; one tick never removes more than
 //! `max_removal_percent` of the published nodes (the ones down longest go first; the rest wait
-//! for the next tick; at least one per tick, and nothing at all while no published node is up)
+//! for the next tick; at least one per tick; a down node stays while a name that lists its region
+//! has no node up in any of its regions, so no name shrinks with nothing better to serve)
 //! and never empties the set; only nodes of a region some name uses are published; a published node is remembered with its region
 //! and addresses, so one the controller has forgotten still counts, as down, until it is
 //! removed; a name serves the first region of its list that has a published node, and
@@ -150,6 +151,20 @@ pub fn regions_of(list: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Whether `m` is what a name would fall back on to nothing: some name lists its region and has
+/// no node that is up in any of its listed regions. Removing it would leave that name with
+/// fewer addresses and nothing better to serve, so it stays (a name with a working fallback,
+/// such as `eu,us` with `us` up, may still move away from a down `eu`).
+fn last_resort(cfg: &Config, members: &BTreeMap<String, Member>, m: &Member) -> bool {
+    cfg.names.values().any(|list| {
+        let regions = regions_of(list);
+        regions.contains(&m.region.as_str())
+            && !members
+                .values()
+                .any(|o| o.downs == 0 && regions.contains(&o.region.as_str()))
+    })
+}
+
 /// Decides the published set and the desired records for this tick.
 pub fn plan(cfg: &Config, fleet: &Fleet, prev: &State) -> Plan {
     let by_name: BTreeMap<&str, &Node> = fleet
@@ -192,7 +207,7 @@ pub fn plan(cfg: &Config, fleet: &Fleet, prev: &State) -> Plan {
     // published nodes per tick, and never the last one.
     let mut leaving: Vec<(String, u32)> = members
         .iter()
-        .filter(|(_, m)| m.downs >= cfg.down_after_ticks)
+        .filter(|(_, m)| m.downs >= cfg.down_after_ticks && !last_resort(cfg, &members, m))
         .map(|(n, m)| (n.clone(), m.downs))
         .collect();
     if !leaving.is_empty() && members.values().all(|m| m.downs > 0) {
@@ -424,6 +439,26 @@ mod tests {
             assert_eq!(p.desired[NAME].as_ref().unwrap().len(), 4, "{p:?}");
             s = p.state;
         }
+    }
+
+    #[test]
+    fn a_region_that_is_down_shrinks_only_for_names_with_a_working_fallback() {
+        let nodes = vec![
+            node("a", "eu", "203.0.113.1", false, 0),
+            node("b", "eu", "203.0.113.2", false, 0),
+            node("u", "us", "203.0.113.9", true, 0),
+        ];
+        let mut s = state(&[("a", 5), ("b", 5), ("u", 0)]);
+        s.members.get_mut("u").unwrap().region = "us".into();
+        // `eu,us`: the us node is a working fallback, so one eu node may go (50 % of 3).
+        let p = plan(&cfg(), &fleet(nodes.clone(), 1000), &s);
+        assert_eq!(p.state.members.len(), 2, "{p:?}");
+        // A second name that lists only `eu` has no fallback: the down eu nodes stay.
+        let mut c = cfg();
+        c.names.insert("eu-only.example.com".into(), "eu".into());
+        let p = plan(&c, &fleet(nodes, 1000), &s);
+        assert_eq!(p.state.members.len(), 3, "{p:?}");
+        assert_eq!(p.desired["eu-only.example.com"].as_ref().unwrap().len(), 2);
     }
 
     #[test]
