@@ -36,7 +36,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Keep in step with WAYHOUSE_REV in ci.yml (wayhouse-plugin-abi's rev in Cargo.toml).
-  WAYHOUSE_REV: c3992028e61ea75667b7ebfafb0723c138a69122
+  WAYHOUSE_REV: d701776024196b0a12112c2a33fe323c95101c24
 
 permissions:
   contents: read

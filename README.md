@@ -12,7 +12,7 @@ Plugins from this repository are third-party code: install and run them at your 
 | [`acme-dns-cloudflare`](plugins/acme-dns-cloudflare) | DNS-provider plugin for the controller's ACME runner: sets and removes the `_acme-challenge` TXT record in Cloudflare DNS. | `on_acme_dns` (and an unused `on_timer`, 1 week), `http` (`api.cloudflare.com`), secret `CLOUDFLARE_API_TOKEN` |
 | [`pelican`](plugins/pelican) | Routes hostnames, and entry ports for games without a hostname, to the game servers of a Pelican panel: lists servers every minute and publishes `hostname -> node ip:port` routes and port routes, so one entry node serves them all. Install options set the panel host, hostnames, node network and entry ports (see its README). | `on_timer` (60 s), `on_webhook` (optional hint), `log`, `http` (panel host option), secret `PELICAN_TOKEN`, `routes`, `port_routes` |
 
-These modules are built against plugin ABI 0.4 (the revision pinned in `Cargo.toml`). The host requires an exact `major.minor` match while the major is 0, so an older host refuses them at upload; see "Plugin ABI" in the wayhouse upgrade guide (`docs/migrating-0.3-to-0.4.md`).
+These modules are built against plugin ABI 0.4 (the revision pinned in `Cargo.toml`). The host requires an exact `major.minor` match while the major is 0, so an older host refuses them at upload; see "Plugin ABI" in the wayhouse upgrade guide (`docs/migrating.md` in wayhouse).
 
 ## Building
 
