@@ -4,8 +4,10 @@
 //! Rules (design 2026-11-23 and 2026-12-22): a node joins after it was up for the hold-down
 //! (the very first run joins every up node at once); a published node leaves after
 //! `down_after_ticks` consecutive down ticks; one tick never removes more than
-//! `max_removal_percent` of the published nodes (it removes nothing instead) and never
-//! empties the set; a name serves the first region of its list that has a published node, and
+//! `max_removal_percent` of the published nodes (the ones down longest go first; the rest wait
+//! for the next tick) and never empties the set; a published node is remembered with its region
+//! and addresses, so one the controller has forgotten still counts, as down, until it is
+//! removed; a name serves the first region of its list that has a published node, and
 //! when none has, its records are left alone (fail static).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,11 +69,24 @@ fn d_pct() -> u32 {
 /// Most steered names (each costs one listing in the 8-call budget of a tick).
 pub const MAX_NAMES: usize = 4;
 
+/// Most published nodes. A name with more records than this is not useful to a resolver, and
+/// the state (below) of this many nodes stays far inside its 64 KiB.
+pub const MAX_MEMBERS: usize = 64;
+
+/// A published node: what it was last seen as, so it still counts after the controller forgets it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    /// Consecutive ticks it was down (or missing).
+    pub downs: u32,
+    pub region: String,
+    pub addrs: Vec<IpAddr>,
+}
+
 /// What the plugin remembers between ticks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
-    /// Published nodes, with their consecutive down ticks.
-    pub members: BTreeMap<String, u32>,
+    /// Published nodes by instance name.
+    pub members: BTreeMap<String, Member>,
     /// Whether the first run has happened (it joins every up node without a hold-down).
     pub started: bool,
 }
@@ -142,37 +157,53 @@ pub fn plan(cfg: &Config, fleet: &Fleet, prev: &State) -> Plan {
         .map(|n| (n.instance.as_str(), n))
         .collect();
     let mut notes = Vec::new();
-    let mut members: BTreeMap<String, u32> = BTreeMap::new();
-    let mut leaving: Vec<&String> = Vec::new();
+    let mut members: BTreeMap<String, Member> = BTreeMap::new();
 
-    // Published nodes: count down ticks.
-    for (name, downs) in &prev.members {
-        let up = by_name.get(name.as_str()).is_some_and(|n| n.up);
-        let downs = if up { 0 } else { downs.saturating_add(1) };
-        if downs >= cfg.down_after_ticks {
-            leaving.push(name);
-        }
-        members.insert(name.clone(), downs);
-    }
-    // Floors: not too many at once, and never everyone.
-    if !leaving.is_empty() {
-        let over = leaving.len() * 100 > cfg.max_removal_percent as usize * prev.members.len();
-        let everyone = leaving.len() == members.len();
-        if over || everyone {
-            notes.push(format!(
-                "kept {} node(s) that look down: {}",
-                leaving.len(),
-                if everyone {
-                    "it would empty the set"
-                } else {
-                    "more than the allowed share"
-                }
-            ));
-        } else {
-            for name in &leaving {
-                members.remove(name.as_str());
+    // Published nodes: refresh what we know of them and count down ticks. A node the controller
+    // no longer lists is down, and keeps what it was last seen as.
+    for (name, old) in &prev.members {
+        let node = by_name.get(name.as_str());
+        let up = node.is_some_and(|n| n.up);
+        let (region, addrs) = match node {
+            Some(n) if n.region.is_some() && !n.public_addrs.is_empty() => {
+                (n.region.clone().unwrap_or_default(), n.public_addrs.clone())
             }
-            notes.push(format!("removed {} node(s)", leaving.len()));
+            _ => (old.region.clone(), old.addrs.clone()),
+        };
+        let downs = if up { 0 } else { old.downs.saturating_add(1) };
+        members.insert(
+            name.clone(),
+            Member {
+                downs,
+                region,
+                addrs,
+            },
+        );
+    }
+    // Removal: those down long enough, longest down first, at most the allowed share of the
+    // published nodes per tick, and never the last one.
+    let mut leaving: Vec<(String, u32)> = members
+        .iter()
+        .filter(|(_, m)| m.downs >= cfg.down_after_ticks)
+        .map(|(n, m)| (n.clone(), m.downs))
+        .collect();
+    if !leaving.is_empty() {
+        leaving.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let share = prev.members.len() * cfg.max_removal_percent as usize / 100;
+        let take = share.min(members.len().saturating_sub(1));
+        let gone: Vec<String> = leaving.iter().take(take).map(|(n, _)| n.clone()).collect();
+        for n in &gone {
+            members.remove(n);
+        }
+        if gone.len() < leaving.len() {
+            notes.push(format!(
+                "kept {} node(s) that look down (at most {} per tick, never the last)",
+                leaving.len() - gone.len(),
+                share
+            ));
+        }
+        if !gone.is_empty() {
+            notes.push(format!("removed {} node(s)", gone.len()));
         }
     }
     // New nodes: after the hold-down, or at once on the first run.
@@ -180,20 +211,34 @@ pub fn plan(cfg: &Config, fleet: &Fleet, prev: &State) -> Plan {
         if members.contains_key(&n.instance) || !n.up || n.public_addrs.is_empty() {
             continue;
         }
+        let Some(region) = &n.region else { continue };
         let held = fleet.as_of.saturating_sub(n.since) >= cfg.hold_down_secs;
-        if held || !prev.started {
-            members.insert(n.instance.clone(), 0);
+        if !(held || !prev.started) {
+            continue;
         }
+        if members.len() >= MAX_MEMBERS {
+            notes.push(format!(
+                "more than {MAX_MEMBERS} nodes: the rest are not published"
+            ));
+            break;
+        }
+        members.insert(
+            n.instance.clone(),
+            Member {
+                downs: 0,
+                region: region.clone(),
+                addrs: n.public_addrs.clone(),
+            },
+        );
     }
 
     let mut desired = BTreeMap::new();
     for (name, regions) in &cfg.names {
         let pick = regions_of(regions).into_iter().find_map(|r| {
             let addrs: BTreeSet<IpAddr> = members
-                .keys()
-                .filter_map(|m| by_name.get(m.as_str()))
-                .filter(|n| n.region.as_deref() == Some(r))
-                .flat_map(|n| n.public_addrs.iter().copied())
+                .values()
+                .filter(|m| m.region == r)
+                .flat_map(|m| m.addrs.iter().copied())
                 .collect();
             (!addrs.is_empty()).then_some(addrs)
         });
@@ -252,11 +297,22 @@ mod tests {
         list.iter().map(|a| a.parse().unwrap()).collect()
     }
 
+    /// Published nodes `a` (203.0.113.1), `b` (.2), `c` (.3) ... in region eu, with their downs.
     fn state(members: &[(&str, u32)]) -> State {
         State {
             members: members
                 .iter()
-                .map(|(n, d)| ((*n).to_string(), *d))
+                .map(|(n, d)| {
+                    let i = u32::from(n.as_bytes()[0] - b'a') + 1;
+                    (
+                        (*n).to_string(),
+                        Member {
+                            downs: *d,
+                            region: "eu".into(),
+                            addrs: vec![format!("203.0.113.{i}").parse().unwrap()],
+                        },
+                    )
+                })
                 .collect(),
             started: true,
         }
@@ -315,24 +371,72 @@ mod tests {
             node("b", "eu", "203.0.113.2", true, 0),
         ];
         let p = plan(&cfg(), &fleet(up, 1000), &s);
-        assert_eq!(p.state.members["b"], 0);
+        assert_eq!(p.state.members["b"].downs, 0);
     }
 
     #[test]
-    fn one_tick_never_removes_more_than_the_allowed_share_or_everyone() {
-        // Two of three look down: 66 % is over 50 %, so nothing is removed.
+    fn removal_takes_the_allowed_share_longest_down_first_and_never_the_last() {
+        // Two of three are down: 50 % of 3 is one, so the longer-down one goes, the other waits.
         let nodes = vec![
             node("a", "eu", "203.0.113.1", true, 0),
             node("b", "eu", "203.0.113.2", false, 0),
             node("c", "eu", "203.0.113.3", false, 0),
         ];
-        let s = state(&[("a", 0), ("b", 5), ("c", 5)]);
-        let p = plan(&cfg(), &fleet(nodes, 1000), &s);
-        assert_eq!(p.desired[NAME].as_ref().unwrap().len(), 3);
+        let s = state(&[("a", 0), ("b", 5), ("c", 9)]);
+        let p = plan(&cfg(), &fleet(nodes.clone(), 1000), &s);
+        assert_eq!(p.desired[NAME], Some(ips(&["203.0.113.1", "203.0.113.2"])));
+        // The next tick takes the other (50 % of 2 is one).
+        let p = plan(&cfg(), &fleet(nodes, 1030), &p.state);
+        assert_eq!(p.desired[NAME], Some(ips(&["203.0.113.1"])));
         // A lone node that is down stays: the set is never emptied.
         let one = vec![node("a", "eu", "203.0.113.1", false, 0)];
         let p = plan(&cfg(), &fleet(one, 1000), &state(&[("a", 5)]));
         assert_eq!(p.desired[NAME], Some(ips(&["203.0.113.1"])));
+    }
+
+    #[test]
+    fn a_node_the_controller_forgot_counts_as_down_and_still_has_its_addresses() {
+        // b is not in the list at all. It keeps its address until it is removed, and
+        // removal is not blocked by it having vanished.
+        let nodes = vec![node("a", "eu", "203.0.113.1", true, 0)];
+        let p = plan(
+            &cfg(),
+            &fleet(nodes.clone(), 1000),
+            &state(&[("a", 0), ("b", 0)]),
+        );
+        assert_eq!(p.desired[NAME], Some(ips(&["203.0.113.1", "203.0.113.2"])));
+        assert_eq!(p.state.members["b"].downs, 1);
+        let p = plan(&cfg(), &fleet(nodes, 1030), &p.state);
+        assert_eq!(p.desired[NAME], Some(ips(&["203.0.113.1"])));
+        // Three of four vanish at once (a restarted leader that forgot them cannot be
+        // `warm`, but be safe anyway): half of the four go this tick, the floors still hold.
+        let s = state(&[("a", 0), ("b", 1), ("c", 1), ("d", 1)]);
+        let p = plan(
+            &cfg(),
+            &fleet(vec![node("a", "eu", "203.0.113.1", true, 0)], 1000),
+            &s,
+        );
+        assert_eq!(p.desired[NAME].as_ref().unwrap().len(), 2, "{p:?}");
+    }
+
+    #[test]
+    fn the_state_of_the_most_nodes_fits_its_budget() {
+        let mut s = State {
+            started: true,
+            ..State::default()
+        };
+        for i in 0..MAX_MEMBERS {
+            s.members.insert(
+                format!("{i:0>128}"),
+                Member {
+                    downs: u32::MAX,
+                    region: "r".repeat(64),
+                    addrs: vec!["2001:0db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap(); 8],
+                },
+            );
+        }
+        let n = serde_json::to_vec(&s).unwrap().len();
+        assert!(n < 64 * 1024, "{n}");
     }
 
     #[test]

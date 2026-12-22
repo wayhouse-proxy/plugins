@@ -1,0 +1,38 @@
+# dns-steering
+
+Keeps Cloudflare `A` and `AAAA` records at a few names pointing at the proxy nodes that are
+up, so players resolve to a node that works. It reads the fleet through the `fleet_nodes`
+capability (wayhouse 0.6, plugin ABI 0.4) every 30 seconds.
+
+## Install options
+
+| Option | Meaning |
+| --- | --- |
+| `zone_id` | The Cloudflare zone that holds the names (the id on the zone overview). |
+| `names` | Name to regions, best first, for example `{"eu.play.example.com": "eu,us"}`. At most 4 names. A node's region is the proxy's `--region`. |
+| `networks` | The prefix your nodes' public addresses are in. This is the approval the controller enforces: a node with no address in it is never shown to the plugin, so a leaked proxy token cannot steer players elsewhere. Only the address families it covers are managed. |
+| `ttl` | Record TTL in seconds, 60 to 3600 (default 60). |
+| `hold_down_secs` | A new or returning node must be up this long before it is published (default 300; the first run publishes at once). |
+| `down_after_ticks` | A published node is removed after this many consecutive 30 s ticks down (default 2). |
+| `max_removal_percent` | One tick removes at most this share of the published nodes, those down longest first, and never the last one (default 50). |
+
+The secret `CLOUDFLARE_API_TOKEN` is sent only to `api.cloudflare.com`. Create a token scoped
+to **one zone** with `Zone > DNS > Edit` (nothing else) and set it as the plugin's secret.
+
+## What it does and does not do
+
+- A name serves the nodes of the first region in its list that has a published node. When none
+  has, or the controller says it has not heard from every node yet (`warm: false`, for
+  example right after a leader change), or a Cloudflare call fails, the records stay as they are.
+- It changes only records that carry its comment (`managed by wayhouse dns-steering`). If a name
+  already holds other `A`/`AAAA` records (of a family it manages), it changes nothing at that
+  name and reports an error each tick until you delete them. Existing records are never adopted.
+- It updates its own records when their TTL or proxied setting differ from the options (it
+  publishes with proxying off).
+- It manages the families the node network covers. An IPv4-only network never touches `AAAA`
+  records, ours or not; if the last IPv6 node goes away, delete the `AAAA` records yourself.
+- One tick makes at most 8 Cloudflare calls (one listing per name, then the changes that fit);
+  the rest follows on the next tick. A failing name does not stop the others.
+- At most 64 nodes are published; a published node is remembered (region and addresses) in the
+  plugin state until it is removed, so a node the controller has forgotten still counts, as down.
+- **The records stay when you disable or uninstall the plugin.** Delete them in Cloudflare.

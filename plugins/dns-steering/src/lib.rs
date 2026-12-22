@@ -82,6 +82,8 @@ fn record_type(ip: &IpAddr) -> &'static str {
     }
 }
 
+const BUDGET_MSG: &str = "the call budget is used up";
+
 /// Counts the calls of one tick; past the budget a request is refused, not sent.
 struct Budgeted<'a, H: Http> {
     http: &'a mut H,
@@ -91,78 +93,174 @@ struct Budgeted<'a, H: Http> {
 impl<H: Http> Budgeted<'_, H> {
     fn send(&mut self, method: &str, url: &str, body: Option<&Value>) -> Result<Reply, String> {
         if self.left == 0 {
-            return Err("the call budget is used up".into());
+            return Err(BUDGET_MSG.into());
         }
         self.left -= 1;
         self.http.send(method, url, body)
     }
 }
 
-/// Makes the A and AAAA records at `name` equal `want`: new ones first, then the stale ones go,
-/// so the name never has fewer addresses than it must. `Ok(true)` when it is done.
+/// One record of ours or someone else's at a steered name.
+struct Rec<'a> {
+    id: &'a str,
+    ip: IpAddr,
+    own: bool,
+    ttl: Option<u64>,
+    proxied: bool,
+}
+
+/// What `reconcile` did at one name.
+#[derive(Default)]
+struct Outcome {
+    /// Nothing is left for the next tick.
+    done: bool,
+    errors: Vec<String>,
+}
+
+fn record_body(name: &str, ip: &IpAddr, ttl: u32) -> Value {
+    json!({"type": record_type(ip), "name": name, "content": ip.to_string(),
+           "ttl": ttl, "proxied": false, "comment": COMMENT})
+}
+
+/// Makes the records the plugin owns at `name` equal `want`: new ones first, then the stale ones
+/// go, so the name never has fewer addresses than it must. Only the record types `want` has are
+/// managed (a family the node network does not cover is never touched), only records carrying
+/// the plugin's comment are changed or deleted, and a name that holds other A/AAAA records of
+/// those types is left exactly as it is, with an error that says so.
 fn reconcile<H: Http>(
     zone: &str,
     name: &str,
     want: &BTreeSet<IpAddr>,
     ttl: u32,
     http: &mut Budgeted<'_, H>,
-) -> Result<bool, String> {
-    let list = http.send(
+) -> Outcome {
+    let mut out = Outcome::default();
+    let fail = |out: &mut Outcome, why: String| out.errors.push(format!("{name}: {why}"));
+    let list = match http.send(
         "GET",
-        &format!("{API}/zones/{zone}/dns_records?name={name}&per_page={LIST_PAGE}"),
+        &format!("{API}/zones/{zone}/dns_records?name.exact={name}&per_page={LIST_PAGE}"),
         None,
-    )?;
-    if !succeeded(&list) {
-        return Err(failure(&list));
-    }
+    ) {
+        Ok(l) if succeeded(&l) => l,
+        Ok(l) => {
+            fail(&mut out, failure(&l));
+            return out;
+        }
+        Err(e) => {
+            // Out of budget: this name waits for the next tick, without an error.
+            if e != BUDGET_MSG {
+                fail(&mut out, e);
+                out.done = true;
+            }
+            return out;
+        }
+    };
     let listed = list.body["result"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let mut have: Vec<(IpAddr, &str)> = Vec::new();
+    if listed.len() >= LIST_PAGE {
+        fail(
+            &mut out,
+            format!("{LIST_PAGE} or more records here: nothing changed"),
+        );
+        return out;
+    }
+    let types: BTreeSet<&str> = want.iter().map(record_type).collect();
+    let mut have: Vec<Rec> = Vec::new();
     for r in listed {
-        let (Some(ty), Some(content), Some(id)) =
-            (r["type"].as_str(), r["content"].as_str(), r["id"].as_str())
-        else {
+        let ty = r["type"].as_str().unwrap_or_default();
+        if !types.contains(ty)
+            || !r["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        {
             continue;
+        }
+        let (Some(id), Some(ip)) = (
+            r["id"].as_str().filter(|id| valid_id(id)),
+            r["content"].as_str().and_then(|c| c.parse::<IpAddr>().ok()),
+        ) else {
+            fail(&mut out, "an unreadable record: nothing changed".into());
+            return out;
         };
-        if matches!(ty, "A" | "AAAA") && r["name"].as_str() == Some(name) && valid_id(id) {
-            if let Ok(ip) = content.parse::<IpAddr>() {
-                have.push((ip, id));
+        have.push(Rec {
+            id,
+            ip,
+            own: r["comment"].as_str() == Some(COMMENT),
+            ttl: r["ttl"].as_u64(),
+            proxied: r["proxied"].as_bool().unwrap_or(false),
+        });
+    }
+    let foreign: Vec<String> = have
+        .iter()
+        .filter(|r| !r.own)
+        .map(|r| r.ip.to_string())
+        .collect();
+    if !foreign.is_empty() {
+        fail(
+            &mut out,
+            format!(
+                "holds A/AAAA records the plugin did not create ({}): nothing changed here; \
+                 delete them or steer another name",
+                foreign.join(", ")
+            ),
+        );
+        return out;
+    }
+    let url = format!("{API}/zones/{zone}/dns_records");
+    let mut added_all = true;
+    for ip in want.iter().filter(|ip| !have.iter().any(|r| r.ip == **ip)) {
+        match http.send("POST", &url, Some(&record_body(name, ip, ttl))) {
+            Ok(r) if succeeded(&r) => {}
+            Ok(r) => {
+                added_all = false;
+                fail(&mut out, format!("adding {ip}: {}", failure(&r)));
+            }
+            Err(e) if e == BUDGET_MSG => return out,
+            Err(e) => {
+                added_all = false;
+                fail(&mut out, format!("adding {ip}: {e}"));
             }
         }
     }
-    let mut done = listed.len() < LIST_PAGE;
-    for ip in want.iter().filter(|ip| !have.iter().any(|(h, _)| h == *ip)) {
-        let body = json!({"type": record_type(ip), "name": name, "content": ip.to_string(),
-                          "ttl": ttl, "proxied": false, "comment": COMMENT});
+    // Records of ours with another ttl or proxied.
+    for r in have
+        .iter()
+        .filter(|r| want.contains(&r.ip) && (r.ttl != Some(u64::from(ttl)) || r.proxied))
+    {
         match http.send(
-            "POST",
-            &format!("{API}/zones/{zone}/dns_records"),
-            Some(&body),
+            "PATCH",
+            &format!("{url}/{}", r.id),
+            Some(&record_body(name, &r.ip, ttl)),
         ) {
-            Ok(r) if succeeded(&r) => {}
-            Ok(r) => return Err(failure(&r)),
-            Err(_) => return Ok(false),
+            Ok(x) if succeeded(&x) => {}
+            Ok(x) => fail(&mut out, format!("updating {}: {}", r.ip, failure(&x))),
+            Err(e) if e == BUDGET_MSG => return out,
+            Err(e) => fail(&mut out, format!("updating {}: {e}", r.ip)),
         }
     }
-    for (_, id) in have.iter().filter(|(ip, _)| !want.contains(ip)) {
-        match http.send(
-            "DELETE",
-            &format!("{API}/zones/{zone}/dns_records/{id}"),
-            None,
-        ) {
-            Ok(r) if succeeded(&r) => {}
-            Ok(r) => return Err(failure(&r)),
-            Err(_) => return Ok(false),
+    // A name that could not get all its addresses does not lose any yet.
+    if added_all {
+        let mut kept: BTreeSet<IpAddr> = BTreeSet::new();
+        for r in &have {
+            if want.contains(&r.ip) && kept.insert(r.ip) {
+                continue;
+            }
+            match http.send("DELETE", &format!("{url}/{}", r.id), None) {
+                Ok(x) if succeeded(&x) => {}
+                Ok(x) => fail(&mut out, format!("deleting {}: {}", r.ip, failure(&x))),
+                Err(e) if e == BUDGET_MSG => return out,
+                Err(e) => fail(&mut out, format!("deleting {}: {e}", r.ip)),
+            }
         }
     }
-    // A full listing may hide more records than it shows.
-    done &= listed.len() < LIST_PAGE;
-    Ok(done)
+    out.done = true;
+    out
 }
 
-/// One tick. `Ok` is a note for the log.
+/// One tick. `Ok` is a note for the log; `Err` lists every name that went wrong (the others
+/// were still done).
 pub fn tick(cfg: &Config, host: &mut impl Host, http: &mut impl Http) -> Result<String, String> {
     plan::check_config(cfg)?;
     let fleet = host.fleet()?;
@@ -177,20 +275,26 @@ pub fn tick(cfg: &Config, host: &mut impl Host, http: &mut impl Http) -> Result<
         left: CALL_BUDGET,
     };
     let mut notes = p.notes.clone();
+    let mut errors = Vec::new();
     let mut pending = 0;
     for (name, want) in &p.desired {
         let Some(want) = want else { continue };
-        match reconcile(&cfg.zone_id, name, want, cfg.ttl, &mut budget) {
-            Ok(true) => {}
-            Ok(false) => pending += 1,
-            Err(e) => return Err(format!("{name}: {e}")),
+        let out = reconcile(&cfg.zone_id, name, want, cfg.ttl, &mut budget);
+        errors.extend(out.errors);
+        if !out.done {
+            pending += 1;
         }
     }
     if pending > 0 {
         notes.push(format!("{pending} name(s) continue on the next tick"));
     }
     notes.push(format!("{} node(s) published", p.state.members.len()));
-    Ok(notes.join("; "))
+    let notes = notes.join("; ");
+    if errors.is_empty() {
+        Ok(notes)
+    } else {
+        Err(format!("{} ({notes})", errors.join("; ")))
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -245,7 +349,7 @@ mod guest {
         }
 
         fn load_state(&mut self) -> Option<State> {
-            let mut buf = vec![0u8; 16 * 1024];
+            let mut buf = vec![0u8; 64 * 1024];
             // SAFETY: key and `buf` are valid for the call; the host writes at most `buf.len()` bytes.
             let n = unsafe {
                 state_get(

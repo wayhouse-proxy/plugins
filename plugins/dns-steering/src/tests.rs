@@ -59,51 +59,118 @@ fn host(nodes: Vec<Node>, warm: bool) -> FakeHost {
     }
 }
 
+/// One record in the fake zone.
+#[derive(Clone)]
+struct R {
+    id: String,
+    name: String,
+    ty: String,
+    content: String,
+    comment: String,
+    ttl: u64,
+    proxied: bool,
+}
+
+fn rec(id: &str, name: &str, content: &str, comment: &str) -> R {
+    R {
+        id: id.into(),
+        name: name.into(),
+        ty: if content.contains(':') { "AAAA" } else { "A" }.into(),
+        content: content.into(),
+        comment: comment.into(),
+        ttl: 60,
+        proxied: false,
+    }
+}
+
+/// A record the plugin made.
+fn own(id: &str, content: &str) -> R {
+    rec(id, NAME, content, COMMENT)
+}
+
 /// A Cloudflare that holds records and logs the calls it gets.
 #[derive(Default)]
 struct FakeCf {
-    records: Vec<(String, String, String)>, // id, type, content
+    records: Vec<R>,
     calls: Vec<String>,
     fail_with: Option<u16>,
+    /// Every call about this name is answered 500.
+    fail_name: Option<String>,
+    next: usize,
 }
 
 impl Http for FakeCf {
     fn send(&mut self, method: &str, url: &str, body: Option<&Value>) -> Result<Reply, String> {
         self.calls.push(format!("{method} {url}"));
-        if let Some(status) = self.fail_with {
-            return Ok(Reply {
-                status,
-                body: json!({"success": false, "errors": [{"message": "denied"}]}),
-            });
-        }
         let ok = |result: Value| {
             Ok(Reply {
                 status: 200,
                 body: json!({"success": true, "result": result}),
             })
         };
+        let refuse = |status: u16| {
+            Ok(Reply {
+                status,
+                body: json!({"success": false, "errors": [{"message": "denied"}]}),
+            })
+        };
+        if let Some(status) = self.fail_with {
+            return refuse(status);
+        }
+        let id = url.rsplit('/').next().unwrap_or_default().to_string();
+        let about = match method {
+            "GET" => url
+                .split("name.exact=")
+                .nth(1)
+                .and_then(|r| r.split('&').next())
+                .map(str::to_string),
+            "POST" => body.and_then(|b| b["name"].as_str()).map(str::to_string),
+            _ => self
+                .records
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.name.clone()),
+        };
+        if about.is_some() && about == self.fail_name {
+            return refuse(500);
+        }
         match method {
             "GET" => ok(Value::Array(
                 self.records
                     .iter()
-                    .map(|(id, ty, c)| json!({"id": id, "type": ty, "name": NAME, "content": c}))
+                    .filter(|r| Some(&r.name) == about.as_ref())
+                    .map(|r| {
+                        json!({"id": r.id, "type": r.ty, "name": r.name, "content": r.content,
+                               "comment": r.comment, "ttl": r.ttl, "proxied": r.proxied})
+                    })
                     .collect(),
             )),
-            "POST" => {
+            "POST" | "PATCH" => {
                 let b = body.unwrap();
-                let id = format!("id{}", self.records.len() + self.calls.len());
                 assert_eq!(b["proxied"], false);
                 assert_eq!(b["ttl"], 60);
-                self.records.push((
-                    id,
-                    b["type"].as_str().unwrap().into(),
-                    b["content"].as_str().unwrap().into(),
-                ));
+                assert_eq!(b["comment"], COMMENT);
+                if method == "PATCH" {
+                    let r = self.records.iter_mut().find(|r| r.id == id).unwrap();
+                    assert_eq!(b["content"], r.content.as_str());
+                    r.ttl = 60;
+                    r.proxied = false;
+                } else {
+                    self.next += 1;
+                    let mut r = rec(
+                        &format!("new{}", self.next),
+                        b["name"].as_str().unwrap(),
+                        b["content"].as_str().unwrap(),
+                        b["comment"].as_str().unwrap(),
+                    );
+                    assert_eq!(b["type"], r.ty.as_str());
+                    r.ty = b["type"].as_str().unwrap().into();
+                    self.records.push(r);
+                }
                 ok(json!({}))
             }
             "DELETE" => {
-                let id = url.rsplit('/').next().unwrap();
-                self.records.retain(|(i, _, _)| i != id);
+                self.records.retain(|r| r.id != id);
                 ok(json!({}))
             }
             _ => unreachable!(),
@@ -112,49 +179,16 @@ impl Http for FakeCf {
 }
 
 fn contents(cf: &FakeCf) -> Vec<String> {
-    let mut v: Vec<String> = cf.records.iter().map(|(_, _, c)| c.clone()).collect();
+    let mut v: Vec<String> = cf.records.iter().map(|r| r.content.clone()).collect();
     v.sort();
     v
-}
-
-#[test]
-fn it_adds_missing_records_then_removes_stale_ones_and_is_quiet_when_equal() {
-    let mut h = host(
-        vec![
-            node("a", "203.0.113.1", true),
-            node("b", "2001:db8::2", true),
-        ],
-        true,
-    );
-    let mut cf = FakeCf {
-        records: vec![("old".into(), "A".into(), "203.0.113.99".into())],
-        ..FakeCf::default()
-    };
-    let note = tick(&cfg(), &mut h, &mut cf).unwrap();
-    assert_eq!(contents(&cf), ["2001:db8::2", "203.0.113.1"]);
-    assert!(note.contains("2 node(s) published"), "{note}");
-    // Creates come before the delete, and the AAAA record has the right type.
-    let kinds: Vec<&str> = cf
-        .calls
-        .iter()
-        .map(|c| c.split(' ').next().unwrap())
-        .collect();
-    assert_eq!(kinds, ["GET", "POST", "POST", "DELETE"]);
-    assert!(cf
-        .records
-        .iter()
-        .any(|(_, t, c)| t == "AAAA" && c == "2001:db8::2"));
-    // The same picture again changes nothing.
-    cf.calls.clear();
-    tick(&cfg(), &mut h, &mut cf).unwrap();
-    assert_eq!(cf.calls.len(), 1, "{:?}", cf.calls);
 }
 
 #[test]
 fn nothing_changes_while_the_controller_is_not_warm() {
     let mut h = host(vec![], false);
     let mut cf = FakeCf {
-        records: vec![("x".into(), "A".into(), "203.0.113.1".into())],
+        records: vec![own("x", "203.0.113.1")],
         ..FakeCf::default()
     };
     let note = tick(&cfg(), &mut h, &mut cf).unwrap();
@@ -171,7 +205,7 @@ fn nothing_changes_while_the_controller_is_not_warm() {
 fn an_empty_fleet_leaves_the_records_alone() {
     let mut h = host(vec![], true);
     let mut cf = FakeCf {
-        records: vec![("x".into(), "A".into(), "203.0.113.1".into())],
+        records: vec![own("x", "203.0.113.1")],
         ..FakeCf::default()
     };
     tick(&cfg(), &mut h, &mut cf).unwrap();
@@ -188,6 +222,7 @@ fn a_refused_token_is_an_error_with_the_scope_it_needs() {
     };
     let e = tick(&cfg(), &mut h, &mut cf).unwrap_err();
     assert!(e.contains("DNS:Edit"), "{e}");
+    assert_eq!(cf.calls.len(), 1, "one refusal ends the name");
 }
 
 #[test]
@@ -201,6 +236,10 @@ fn one_tick_stays_inside_the_call_budget_and_finishes_on_the_next() {
     assert!(cf.calls.len() <= CALL_BUDGET, "{}", cf.calls.len());
     assert!(note.contains("continue on the next tick"), "{note}");
     assert_eq!(cf.records.len(), CALL_BUDGET - 1);
+    assert!(
+        !note.contains("Cloudflare"),
+        "running out of calls is no error: {note}"
+    );
     tick(&cfg(), &mut h, &mut cf).unwrap();
     assert_eq!(cf.records.len(), 10);
 }
@@ -222,6 +261,7 @@ fn caps_and_manifest_declare_what_the_plugin_uses() {
         caps["http"]["hosts"],
         json!([{"host": "api.cloudflare.com"}])
     );
+    assert_eq!(caps["state"]["max_bytes"], 65536);
     assert_eq!(caps["fleet_nodes"]["networks"], json!(["${opt:networks}"]));
     assert_eq!(caps["tick_interval_secs"], 30);
     let manifest: Value = serde_json::from_str(include_str!("../manifest.json")).unwrap();
@@ -231,4 +271,120 @@ fn caps_and_manifest_declare_what_the_plugin_uses() {
     );
     let sample: Config = serde_json::from_str(include_str!("../check-config.json")).unwrap();
     assert!(plan::check_config(&sample).is_ok());
+}
+
+#[test]
+fn records_the_plugin_did_not_create_are_never_touched_and_stop_the_name() {
+    let mut h = host(vec![node("a", "203.0.113.1", true)], true);
+    let mut cf = FakeCf {
+        records: vec![
+            rec("hand", NAME, "203.0.113.50", "my own record"),
+            own("old", "203.0.113.99"),
+        ],
+        ..FakeCf::default()
+    };
+    let e = tick(&cfg(), &mut h, &mut cf).unwrap_err();
+    assert!(
+        e.contains("203.0.113.50") && e.contains("did not create"),
+        "{e}"
+    );
+    assert_eq!(cf.calls.len(), 1, "only the listing: {:?}", cf.calls);
+    assert_eq!(cf.records.len(), 2);
+}
+
+#[test]
+fn a_family_the_nodes_do_not_cover_is_left_alone() {
+    // Only IPv4 nodes: AAAA records at the name, ours or not, are not managed.
+    let mut h = host(vec![node("a", "203.0.113.1", true)], true);
+    let mut cf = FakeCf {
+        records: vec![
+            own("v6", "2001:db8::7"),
+            rec("v6hand", NAME, "2001:db8::8", "someone"),
+        ],
+        ..FakeCf::default()
+    };
+    tick(&cfg(), &mut h, &mut cf).unwrap();
+    assert_eq!(contents(&cf), ["2001:db8::7", "2001:db8::8", "203.0.113.1"]);
+}
+
+#[test]
+fn a_node_missing_from_the_list_does_not_trigger_mass_deletion() {
+    // Four published nodes, the controller lists only one of them.
+    let mut h = host(vec![node("a", "203.0.113.1", true)], true);
+    let members: BTreeMap<String, plan::Member> = ["a", "b", "c", "d"]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            (
+                (*n).to_string(),
+                plan::Member {
+                    downs: 1,
+                    region: "eu".into(),
+                    addrs: vec![format!("203.0.113.{}", i + 1).parse().unwrap()],
+                },
+            )
+        })
+        .collect();
+    h.state = RefCell::new(Some(State {
+        members,
+        started: true,
+    }));
+    let mut cf = FakeCf {
+        records: (1..=4)
+            .map(|i| own(&format!("r{i}"), &format!("203.0.113.{i}")))
+            .collect(),
+        ..FakeCf::default()
+    };
+    tick(&cfg(), &mut h, &mut cf).unwrap();
+    // Half of four goes, never more: two records stay besides the one that is up.
+    assert_eq!(cf.records.len(), 2, "{:?}", contents(&cf));
+    assert!(h.state.borrow().as_ref().unwrap().members.contains_key("a"));
+}
+
+#[test]
+fn one_failing_name_does_not_stop_the_others() {
+    let mut c = cfg();
+    c.names.insert("us.play.example.com".into(), "eu".into());
+    let mut h = host(vec![node("a", "203.0.113.1", true)], true);
+    let mut cf = FakeCf {
+        fail_name: Some(NAME.into()),
+        ..FakeCf::default()
+    };
+    let e = tick(&c, &mut h, &mut cf).unwrap_err();
+    assert!(e.contains(NAME), "{e}");
+    assert!(
+        cf.records.iter().any(|r| r.name == "us.play.example.com"),
+        "the other name was still steered"
+    );
+}
+
+#[test]
+fn a_failed_add_keeps_the_old_records_and_is_reported() {
+    let mut h = host(vec![node("a", "203.0.113.1", true)], true);
+    let mut cf = FakeCf {
+        records: vec![own("old", "203.0.113.99")],
+        fail_name: Some(NAME.into()),
+        ..FakeCf::default()
+    };
+    let e = tick(&cfg(), &mut h, &mut cf).unwrap_err();
+    assert!(e.contains(NAME), "{e}");
+    assert_eq!(contents(&cf), ["203.0.113.99"]);
+}
+
+#[test]
+fn its_own_records_with_another_ttl_or_proxied_are_updated() {
+    let mut h = host(vec![node("a", "203.0.113.1", true)], true);
+    let mut r = own("r1", "203.0.113.1");
+    r.ttl = 1;
+    r.proxied = true;
+    let mut cf = FakeCf {
+        records: vec![r],
+        ..FakeCf::default()
+    };
+    tick(&cfg(), &mut h, &mut cf).unwrap();
+    assert!(cf.calls.iter().any(|c| c.starts_with("PATCH")));
+    assert_eq!((cf.records[0].ttl, cf.records[0].proxied), (60, false));
+    cf.calls.clear();
+    tick(&cfg(), &mut h, &mut cf).unwrap();
+    assert_eq!(cf.calls.len(), 1, "now quiet");
 }

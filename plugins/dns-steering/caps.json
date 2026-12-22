@@ -1,1 +1,1 @@
-{"triggers":{"on_timer":true},"tick_interval_secs":30,"log":true,"state":{"max_bytes":16384},"http":{"hosts":[{"host":"api.cloudflare.com"}]},"secrets":[{"name":"CLOUDFLARE_API_TOKEN","hosts":["api.cloudflare.com"]}],"fleet_nodes":{"networks":["${opt:networks}"],"max_entries":256}}
+{"triggers":{"on_timer":true},"tick_interval_secs":30,"log":true,"state":{"max_bytes":65536},"http":{"hosts":[{"host":"api.cloudflare.com"}]},"secrets":[{"name":"CLOUDFLARE_API_TOKEN","hosts":["api.cloudflare.com"]}],"fleet_nodes":{"networks":["${opt:networks}"],"max_entries":256}}
