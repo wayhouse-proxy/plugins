@@ -28,7 +28,7 @@ const API: &str = "https://api.cloudflare.com/client/v4";
 pub const CALL_BUDGET: usize = 8;
 const _: () = assert!(plan::MAX_NAMES < CALL_BUDGET);
 /// Records asked for in one listing.
-const LIST_PAGE: usize = 100;
+const LIST_PAGE: usize = 1000;
 /// Marks the records the plugin made.
 const COMMENT: &str = "managed by wayhouse dns-steering";
 
@@ -213,14 +213,18 @@ fn reconcile<H: Http>(
     for ip in want.iter().filter(|ip| !have.iter().any(|r| r.ip == **ip)) {
         match http.send("POST", &url, Some(&record_body(name, ip, ttl))) {
             Ok(r) if succeeded(&r) => {}
+            // The first failure ends the adds at this name: the next would fail the same way and
+            // use up the tick's calls.
             Ok(r) => {
                 added_all = false;
                 fail(&mut out, format!("adding {ip}: {}", failure(&r)));
+                break;
             }
             Err(e) if e == BUDGET_MSG => return out,
             Err(e) => {
                 added_all = false;
                 fail(&mut out, format!("adding {ip}: {e}"));
+                break;
             }
         }
     }
@@ -269,7 +273,10 @@ pub fn tick(cfg: &Config, host: &mut impl Host, http: &mut impl Http) -> Result<
     }
     let prev = host.load_state().unwrap_or_default();
     let p = plan::plan(cfg, &fleet, &prev);
-    host.save_state(&p.state)?;
+    // Only when it changed: each save is a replicated write.
+    if prev != p.state {
+        host.save_state(&p.state)?;
+    }
     let mut budget = Budgeted {
         http,
         left: CALL_BUDGET,

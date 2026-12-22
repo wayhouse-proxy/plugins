@@ -33,6 +33,7 @@ fn node(name: &str, addr: &str, up: bool) -> Node {
 struct FakeHost {
     fleet: Option<Fleet>,
     state: RefCell<Option<State>>,
+    saves: usize,
 }
 
 impl Host for FakeHost {
@@ -43,6 +44,7 @@ impl Host for FakeHost {
         self.state.borrow().clone()
     }
     fn save_state(&mut self, s: &State) -> Result<(), String> {
+        self.saves += 1;
         *self.state.borrow_mut() = Some(s.clone());
         Ok(())
     }
@@ -56,6 +58,7 @@ fn host(nodes: Vec<Node>, warm: bool) -> FakeHost {
             nodes,
         }),
         state: RefCell::new(None),
+        saves: 0,
     }
 }
 
@@ -387,4 +390,47 @@ fn its_own_records_with_another_ttl_or_proxied_are_updated() {
     cf.calls.clear();
     tick(&cfg(), &mut h, &mut cf).unwrap();
     assert_eq!(cf.calls.len(), 1, "now quiet");
+}
+
+#[test]
+fn a_failing_add_stops_the_adds_at_that_name() {
+    let nodes: Vec<Node> = (1..=6)
+        .map(|i| node(&format!("n{i}"), &format!("203.0.113.{i}"), true))
+        .collect();
+    let mut h = host(nodes, true);
+    let mut cf = FakeCf {
+        fail_name: Some(NAME.into()),
+        ..FakeCf::default()
+    };
+    // The listing works for no name here, so use a fake that lets the listing through:
+    // 500 on POST only.
+    cf.fail_name = None;
+    let mut posts = 0;
+    struct RefusePost<'a>(&'a mut FakeCf, &'a mut usize);
+    impl Http for RefusePost<'_> {
+        fn send(&mut self, m: &str, u: &str, b: Option<&Value>) -> Result<Reply, String> {
+            if m == "POST" {
+                *self.1 += 1;
+                self.0.calls.push(format!("{m} {u}"));
+                return Ok(Reply {
+                    status: 500,
+                    body: json!({"success": false, "errors": [{"message": "no"}]}),
+                });
+            }
+            self.0.send(m, u, b)
+        }
+    }
+    let e = tick(&cfg(), &mut h, &mut RefusePost(&mut cf, &mut posts)).unwrap_err();
+    assert!(e.contains("adding"), "{e}");
+    assert_eq!(posts, 1, "{:?}", cf.calls);
+}
+
+#[test]
+fn state_is_saved_only_when_it_changed() {
+    let mut h = host(vec![node("a", "203.0.113.1", true)], true);
+    let mut cf = FakeCf::default();
+    tick(&cfg(), &mut h, &mut cf).unwrap();
+    tick(&cfg(), &mut h, &mut cf).unwrap();
+    tick(&cfg(), &mut h, &mut cf).unwrap();
+    assert_eq!(h.saves, 1);
 }

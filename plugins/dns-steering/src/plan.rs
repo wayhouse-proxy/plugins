@@ -5,7 +5,8 @@
 //! (the very first run joins every up node at once); a published node leaves after
 //! `down_after_ticks` consecutive down ticks; one tick never removes more than
 //! `max_removal_percent` of the published nodes (the ones down longest go first; the rest wait
-//! for the next tick) and never empties the set; a published node is remembered with its region
+//! for the next tick; at least one per tick, and nothing at all while no published node is up)
+//! and never empties the set; only nodes of a region some name uses are published; a published node is remembered with its region
 //! and addresses, so one the controller has forgotten still counts, as down, until it is
 //! removed; a name serves the first region of its list that has a published node, and
 //! when none has, its records are left alone (fail static).
@@ -161,7 +162,14 @@ pub fn plan(cfg: &Config, fleet: &Fleet, prev: &State) -> Plan {
 
     // Published nodes: refresh what we know of them and count down ticks. A node the controller
     // no longer lists is down, and keeps what it was last seen as.
+    let wanted: BTreeSet<&str> = cfg.names.values().flat_map(|r| regions_of(r)).collect();
     for (name, old) in &prev.members {
+        if !wanted.contains(old.region.as_str()) {
+            notes.push(format!(
+                "{name} is in a region no name uses any more: dropped"
+            ));
+            continue;
+        }
         let node = by_name.get(name.as_str());
         let up = node.is_some_and(|n| n.up);
         let (region, addrs) = match node {
@@ -187,9 +195,15 @@ pub fn plan(cfg: &Config, fleet: &Fleet, prev: &State) -> Plan {
         .filter(|(_, m)| m.downs >= cfg.down_after_ticks)
         .map(|(n, m)| (n.clone(), m.downs))
         .collect();
-    if !leaving.is_empty() {
+    if !leaving.is_empty() && members.values().all(|m| m.downs > 0) {
+        // Everyone looks down: that is a partition or a blind spot, not an outage to act on.
+        notes.push(format!(
+            "none of the {} published node(s) is up: nothing removed",
+            members.len()
+        ));
+    } else if !leaving.is_empty() {
         leaving.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let share = prev.members.len() * cfg.max_removal_percent as usize / 100;
+        let share = (prev.members.len() * cfg.max_removal_percent as usize / 100).max(1);
         let take = share.min(members.len().saturating_sub(1));
         let gone: Vec<String> = leaving.iter().take(take).map(|(n, _)| n.clone()).collect();
         for n in &gone {
@@ -211,7 +225,9 @@ pub fn plan(cfg: &Config, fleet: &Fleet, prev: &State) -> Plan {
         if members.contains_key(&n.instance) || !n.up || n.public_addrs.is_empty() {
             continue;
         }
-        let Some(region) = &n.region else { continue };
+        let Some(region) = n.region.as_ref().filter(|r| wanted.contains(r.as_str())) else {
+            continue;
+        };
         let held = fleet.as_of.saturating_sub(n.since) >= cfg.hold_down_secs;
         if !(held || !prev.started) {
             continue;
@@ -392,6 +408,47 @@ mod tests {
         let one = vec![node("a", "eu", "203.0.113.1", false, 0)];
         let p = plan(&cfg(), &fleet(one, 1000), &state(&[("a", 5)]));
         assert_eq!(p.desired[NAME], Some(ips(&["203.0.113.1"])));
+    }
+
+    #[test]
+    fn nothing_is_removed_while_no_published_node_is_up() {
+        let nodes = vec![
+            node("a", "eu", "203.0.113.1", false, 0),
+            node("b", "eu", "203.0.113.2", false, 0),
+            node("c", "eu", "203.0.113.3", false, 0),
+            node("d", "eu", "203.0.113.4", false, 0),
+        ];
+        let mut s = state(&[("a", 5), ("b", 5), ("c", 5), ("d", 5)]);
+        for _ in 0..4 {
+            let p = plan(&cfg(), &fleet(nodes.clone(), 1000), &s);
+            assert_eq!(p.desired[NAME].as_ref().unwrap().len(), 4, "{p:?}");
+            s = p.state;
+        }
+    }
+
+    #[test]
+    fn a_low_share_still_removes_one_node_per_tick() {
+        let mut c = cfg();
+        c.max_removal_percent = 10;
+        let mut nodes = vec![node("a", "eu", "203.0.113.1", true, 0)];
+        nodes.push(node("b", "eu", "203.0.113.2", false, 0));
+        let p = plan(&c, &fleet(nodes, 1000), &state(&[("a", 0), ("b", 5)]));
+        assert_eq!(p.desired[NAME], Some(ips(&["203.0.113.1"])));
+    }
+
+    #[test]
+    fn only_nodes_of_a_region_some_name_uses_are_published_and_remembered() {
+        let nodes = vec![
+            node("a", "eu", "203.0.113.1", true, 0),
+            node("x", "asia", "203.0.113.7", true, 0),
+        ];
+        let p = plan(&cfg(), &fleet(nodes.clone(), 1000), &State::default());
+        assert!(p.state.members.contains_key("a") && !p.state.members.contains_key("x"));
+        // A remembered node whose region left the options is dropped.
+        let mut s = state(&[("a", 0)]);
+        s.members.get_mut("a").unwrap().region = "asia".into();
+        let p = plan(&cfg(), &fleet(nodes[1..].to_vec(), 1000), &s);
+        assert!(p.state.members.is_empty());
     }
 
     #[test]
