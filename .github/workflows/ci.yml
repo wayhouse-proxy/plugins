@@ -16,7 +16,7 @@ env:
   CARGO_INCREMENTAL: "0"
   RUSTFLAGS: "-D warnings"
   # Keep in step with wayhouse-plugin-abi's rev in Cargo.toml.
-  WAYHOUSE_REV: d701776024196b0a12112c2a33fe323c95101c24
+  WAYHOUSE_REV: 1a96007c535d9a2c4e1cdc5e586362704f61983c
 
 permissions:
   contents: read

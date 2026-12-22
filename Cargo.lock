@@ -19,6 +19,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "dns-steering"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "wayhouse-plugin-abi",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -127,7 +137,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "wayhouse-plugin-abi"
 version = "0.5.0"
-source = "git+https://github.com/wayhouse-proxy/wayhouse?rev=d701776024196b0a12112c2a33fe323c95101c24#d701776024196b0a12112c2a33fe323c95101c24"
+source = "git+https://github.com/wayhouse-proxy/wayhouse?rev=1a96007c535d9a2c4e1cdc5e586362704f61983c#1a96007c535d9a2c4e1cdc5e586362704f61983c"
 
 [[package]]
 name = "zmij"

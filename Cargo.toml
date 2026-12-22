@@ -12,7 +12,7 @@ repository = "https://github.com/wayhouse-proxy/plugins"
 # The plugin ABI lives in the wayhouse repository (cargo finds the crate by name). Pinned
 # to an exact commit; CI builds wayhouse-plugin-check from the same revision, so this
 # revision is the single place to bump when the ABI changes (ABI 0.4 as of this commit: the fleet_nodes capability).
-wayhouse-plugin-abi = { git = "https://github.com/wayhouse-proxy/wayhouse", rev = "d701776024196b0a12112c2a33fe323c95101c24" }
+wayhouse-plugin-abi = { git = "https://github.com/wayhouse-proxy/wayhouse", rev = "1a96007c535d9a2c4e1cdc5e586362704f61983c" }
 
 [profile.release]
 opt-level = "z"
