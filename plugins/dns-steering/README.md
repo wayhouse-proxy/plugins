@@ -21,7 +21,7 @@ to **one zone** with `Zone > DNS > Edit` (nothing else) and set it as the plugin
 
 ## What it does and does not do
 
-- A name serves the nodes of the first region in its list that has a published node. When none
+- A name serves the published nodes of the first region in its list that still has a node not yet counted as down; when every listed region is down it serves the first listed region that has any published node (so a name that lists only `eu` keeps its down eu addresses, while `eu,us` moves to `us`). When none
   has, or the controller says it has not heard from every node yet (`warm: false`, for
   example right after a leader change), or a Cloudflare call fails, the records stay as they are.
 - It changes only records that carry its comment (`managed by wayhouse dns-steering`). If a name

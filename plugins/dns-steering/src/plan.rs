@@ -265,14 +265,29 @@ pub fn plan(cfg: &Config, fleet: &Fleet, prev: &State) -> Plan {
 
     let mut desired = BTreeMap::new();
     for (name, regions) in &cfg.names {
-        let pick = regions_of(regions).into_iter().find_map(|r| {
-            let addrs: BTreeSet<IpAddr> = members
+        let listed = regions_of(regions);
+        let addrs_of = |r: &str| -> BTreeSet<IpAddr> {
+            members
                 .values()
                 .filter(|m| m.region == r)
                 .flat_map(|m| m.addrs.iter().copied())
-                .collect();
-            (!addrs.is_empty()).then_some(addrs)
-        });
+                .collect()
+        };
+        // The first region that still has a node not yet counted as down; when every listed
+        // region is down, the first one that has any published node (a down node is kept
+        // only while nothing better exists, so fail over by region, not by shrinking).
+        let alive = |r: &str| {
+            members
+                .values()
+                .any(|m| m.region == r && m.downs < cfg.down_after_ticks)
+        };
+        let any = |r: &str| members.values().any(|m| m.region == r);
+        let pick = listed
+            .iter()
+            .copied()
+            .find(|r| alive(r))
+            .or_else(|| listed.iter().copied().find(|r| any(r)))
+            .map(addrs_of);
         if pick.is_none() {
             notes.push(format!(
                 "{name}: no region has a published node, records left alone"
@@ -459,6 +474,8 @@ mod tests {
         let p = plan(&c, &fleet(nodes, 1000), &s);
         assert_eq!(p.state.members.len(), 3, "{p:?}");
         assert_eq!(p.desired["eu-only.example.com"].as_ref().unwrap().len(), 2);
+        // The global name fails over to us; the eu-only one keeps every eu address.
+        assert_eq!(p.desired[NAME], Some(ips(&["203.0.113.9"])));
     }
 
     #[test]
