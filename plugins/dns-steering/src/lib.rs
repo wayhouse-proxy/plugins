@@ -332,8 +332,8 @@ mod guest {
         fn fleet_nodes_get(out_ptr: i32, out_cap: i32) -> i32;
     }
 
-    /// 256 nodes of a few hundred bytes each.
-    const FLEET_BUF: usize = 192 * 1024;
+    /// The controller lists at most 256 nodes; with the longest tags one entry is about 4 KiB.
+    const FLEET_BUF: usize = 1024 * 1024;
 
     static CONFIG: Mutex<Option<Result<Config, String>>> = Mutex::new(None);
 

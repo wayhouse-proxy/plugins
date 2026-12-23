@@ -75,6 +75,11 @@ pub const MAX_NAMES: usize = 4;
 /// the state (below) of this many nodes stays far inside its 64 KiB.
 pub const MAX_MEMBERS: usize = 64;
 
+/// Down ticks stop being counted here (one hour), so a long outage stops costing a replicated
+/// write every tick. Nodes down longer than this tie in the removal order. A higher
+/// `down_after_ticks` raises the limit to itself.
+pub const MAX_DOWNS: u32 = 120;
+
 /// A published node: what it was last seen as, so it still counts after the controller forgets it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
@@ -193,7 +198,12 @@ pub fn plan(cfg: &Config, fleet: &Fleet, prev: &State) -> Plan {
             }
             _ => (old.region.clone(), old.addrs.clone()),
         };
-        let downs = if up { 0 } else { old.downs.saturating_add(1) };
+        let downs = if up {
+            0
+        } else {
+            let limit = cfg.down_after_ticks.max(MAX_DOWNS);
+            old.downs.saturating_add(1).min(limit)
+        };
         members.insert(
             name.clone(),
             Member {
@@ -407,6 +417,32 @@ mod tests {
         );
         let p2 = plan(&cfg(), &fleet(down, 1030), &p1.state);
         assert_eq!(p2.desired[NAME], Some(ips(&["203.0.113.1"])));
+    }
+
+    #[test]
+    fn the_down_count_stops_so_a_long_outage_stops_saving() {
+        // Nothing is up, so nothing is removed and both stay counted.
+        let down = fleet(
+            vec![
+                node("a", "eu", "203.0.113.1", false, 0),
+                node("b", "eu", "203.0.113.2", false, 0),
+            ],
+            1000,
+        );
+        let p = plan(
+            &cfg(),
+            &down,
+            &state(&[("a", MAX_DOWNS - 1), ("b", MAX_DOWNS)]),
+        );
+        assert_eq!(p.state, state(&[("a", MAX_DOWNS), ("b", MAX_DOWNS)]));
+        // A removal threshold above the limit can still be reached.
+        let mut c = cfg();
+        c.down_after_ticks = MAX_DOWNS + 5;
+        let p = plan(&c, &down, &state(&[("a", MAX_DOWNS), ("b", MAX_DOWNS + 5)]));
+        assert_eq!(
+            p.state,
+            state(&[("a", MAX_DOWNS + 1), ("b", MAX_DOWNS + 5)])
+        );
     }
 
     #[test]

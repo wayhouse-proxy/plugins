@@ -16,6 +16,15 @@ capability (wayhouse 0.6, plugin ABI 0.4) every 30 seconds.
 | `down_after_ticks` | A published node is removed after this many consecutive 30 s ticks down (default 2). |
 | `max_removal_percent` | One tick removes at most this share of the published nodes, those down longest first (at least one), never the last one, and nothing at all while none of the published nodes is up (default 50). A down node also stays while some name that lists its region has no node up in any of its listed regions (a name such as `eu,us` may move to `us` when `eu` is down, a name that lists only `eu` keeps its addresses). |
 
+Every proxy needs its own `--aggregator-instance` name that stays the same across restarts. The
+plugin follows a node by that name: a proxy that comes back under a new name waits out the
+hold-down again, and two proxies with the same name overwrite each other.
+
+A leaked proxy token cannot point your names at an address outside `networks`. It can still add
+made-up nodes at any address inside them and report your real nodes as down. The removal limits
+apply per 30 s tick, so they only slow this down: in the end all your traffic can go to addresses
+the attacker picked inside `networks`. Keep `networks` as narrow as you can.
+
 The secret `CLOUDFLARE_API_TOKEN` is sent only to `api.cloudflare.com`. Create a token scoped
 to **one zone** with `Zone > DNS > Edit` (nothing else) and set it as the plugin's secret.
 
