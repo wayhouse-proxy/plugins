@@ -21,8 +21,9 @@ plugin follows a node by that name: a proxy that comes back under a new name wai
 hold-down again, and two proxies with the same name overwrite each other.
 
 A leaked proxy token cannot point your names at an address outside `networks`. It can still add
-made-up nodes inside those networks, or report a real node as down, which takes it out of DNS
-(within the removal limits).
+made-up nodes at any address inside them and report your real nodes as down. The removal limits
+apply per 30 s tick, so they only slow this down: in the end all your traffic can go to addresses
+the attacker picked inside `networks`. Keep `networks` as narrow as you can.
 
 The secret `CLOUDFLARE_API_TOKEN` is sent only to `api.cloudflare.com`. Create a token scoped
 to **one zone** with `Zone > DNS > Edit` (nothing else) and set it as the plugin's secret.
