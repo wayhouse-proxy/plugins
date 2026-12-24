@@ -36,6 +36,9 @@ wayhouse-plugin-check target/wasm32-unknown-unknown/release/<name>.wasm
 
 `wayhouse-plugin-check` is installed from the wayhouse revision pinned in `Cargo.toml` (command in the README). Cold builds of the host crates are slow; install the checker once and reuse it. The `protobuf-compiler` package is needed for that install.
 
+CI also runs `cargo audit --deny warnings` (on every PR and nightly): it fails on any RustSec advisory, unmaintained,
+unsound and yanked crates included. Bump the lockfile, or accept one in `.cargo/audit.toml` with a reason and a way out.
+
 ## Rules
 
 - **Never skip, disable or weaken a test or CI check** to get green. Fix the cause.
