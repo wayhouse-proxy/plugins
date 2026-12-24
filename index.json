@@ -16,11 +16,19 @@
         "dns-01",
         "cloudflare"
       ],
-      "latest": "0.2.1",
-      "abi": "0.3",
+      "latest": "0.3.0",
+      "abi": "0.4",
       "signed": true,
-      "updated": "2026-12-03",
+      "updated": "2026-12-24",
       "versions": [
+        {
+          "version": "0.3.0",
+          "abi": "0.4",
+          "url": "https://github.com/wayhouse-proxy/plugins/releases/download/acme-dns-cloudflare-v0.3.0/acme-dns-cloudflare.wasm",
+          "sha256": "a3e6caa4be86c23807e5a0b75db3ef0a6698ce5f448d04fe2b28ad16aaf43884",
+          "size": 142645,
+          "signature_url": "https://github.com/wayhouse-proxy/plugins/releases/download/acme-dns-cloudflare-v0.3.0/acme-dns-cloudflare.wasm.sig"
+        },
         {
           "version": "0.2.1",
           "abi": "0.3",
@@ -47,6 +55,96 @@
       ]
     },
     {
+      "name": "dns-steering",
+      "description": "wayhouse plugin that keeps Cloudflare DNS records in step with the edge nodes that are up (plain record driver with safety floors).",
+      "license": "MIT OR Apache-2.0",
+      "homepage": "https://github.com/wayhouse-proxy/plugins/tree/main/plugins/dns-steering",
+      "categories": [
+        "routing"
+      ],
+      "tags": [
+        "steering",
+        "failover",
+        "cloudflare",
+        "fleet"
+      ],
+      "latest": "0.1.0",
+      "abi": "0.4",
+      "signed": true,
+      "updated": "2026-12-24",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "abi": "0.4",
+          "url": "https://github.com/wayhouse-proxy/plugins/releases/download/dns-steering-v0.1.0/dns-steering.wasm",
+          "sha256": "3b4962ffaae375f71ba7a656d6f12eb37574fd5e8e02312bab2209b116bcbc2c",
+          "size": 258075,
+          "signature_url": "https://github.com/wayhouse-proxy/plugins/releases/download/dns-steering-v0.1.0/dns-steering.wasm.sig",
+          "options_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "zone_id",
+              "names",
+              "networks"
+            ],
+            "properties": {
+              "zone_id": {
+                "type": "string",
+                "title": "Cloudflare zone id",
+                "description": "Id of the zone that holds the steered names (a 32-character hex id from the zone overview).",
+                "order": 1
+              },
+              "names": {
+                "type": "object",
+                "title": "Steered names",
+                "description": "Hostname to the regions that serve it, best first, for example {\"eu.play.example.com\": \"eu,us\"}. The plugin creates, updates and deletes A and AAAA records at these names, only records it created itself; a name that already holds other A or AAAA records is left untouched and reported until you delete them. At most 4 names.",
+                "order": 2
+              },
+              "networks": {
+                "type": "string",
+                "title": "Node network",
+                "description": "The prefix the nodes' public addresses are in. Only the address families it covers (IPv4, IPv6) are managed. Nodes outside it are never published, so a leaked proxy token cannot steer players elsewhere.",
+                "order": 3
+              },
+              "ttl": {
+                "type": "integer",
+                "title": "Record TTL",
+                "description": "Seconds, 60 to 3600.",
+                "default": 60,
+                "group": "Advanced",
+                "order": 4
+              },
+              "hold_down_secs": {
+                "type": "integer",
+                "title": "Hold-down",
+                "description": "A node that comes back (or is new) must be up this many seconds before it is published.",
+                "default": 300,
+                "group": "Advanced",
+                "order": 5
+              },
+              "down_after_ticks": {
+                "type": "integer",
+                "title": "Ticks down before removal",
+                "description": "A published node is removed after it was down (or no longer listed) for this many consecutive 30 s ticks.",
+                "default": 2,
+                "group": "Advanced",
+                "order": 6
+              },
+              "max_removal_percent": {
+                "type": "integer",
+                "title": "Most removed at once",
+                "description": "One tick removes at most this percent of the published nodes (at least one), the ones down longest first, and never the last. Nothing is removed while none of the published nodes is up.",
+                "default": 50,
+                "group": "Advanced",
+                "order": 7
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "pelican",
       "description": "wayhouse plugin that routes hostnames to the Pelican panel's game servers: one entry node, no per-host DNS or firewall edits.",
       "license": "MIT OR Apache-2.0",
@@ -59,11 +157,76 @@
         "panel",
         "game-hosting"
       ],
-      "latest": "0.2.1",
-      "abi": "0.3",
+      "latest": "0.3.0",
+      "abi": "0.4",
       "signed": true,
-      "updated": "2026-12-03",
+      "updated": "2026-12-24",
       "versions": [
+        {
+          "version": "0.3.0",
+          "abi": "0.4",
+          "url": "https://github.com/wayhouse-proxy/plugins/releases/download/pelican-v0.3.0/pelican.wasm",
+          "sha256": "bd16c06d72bc74bf389204227659256dfef378b72fef44604e410e5a855e2d4b",
+          "size": 243023,
+          "signature_url": "https://github.com/wayhouse-proxy/plugins/releases/download/pelican-v0.3.0/pelican.wasm.sig",
+          "options_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "panel_host",
+              "route_host",
+              "host_template"
+            ],
+            "properties": {
+              "panel_host": {
+                "type": "string",
+                "title": "Panel host",
+                "description": "Hostname of the Pelican panel, without scheme or path. The plugin may call this host (HTTPS, port 443) and nothing else.",
+                "order": 1
+              },
+              "host_template": {
+                "type": "string",
+                "title": "Hostname template",
+                "description": "Hostname per server: {identifier}, {id}, {name} or {external_id}, for example {identifier}.mc.example.com. Prefer {identifier} or {id}.",
+                "order": 2
+              },
+              "route_host": {
+                "type": "string",
+                "title": "Claimable hostnames",
+                "description": "The hostnames the plugin may route: an exact name or *.suffix, for example *.mc.example.com.",
+                "order": 3
+              },
+              "node_cidr": {
+                "type": "string",
+                "title": "Node network",
+                "description": "Network the Pelican nodes' addresses are in; routes pointing elsewhere are not allowed.",
+                "default": "10.0.0.0/8",
+                "order": 4
+              },
+              "entry_ports": {
+                "type": "string",
+                "title": "Entry ports",
+                "description": "Entry port range wayhouse may assign to games without a hostname, lo-hi.",
+                "default": "30000-30999",
+                "order": 5
+              },
+              "node_addresses": {
+                "type": "object",
+                "title": "Node addresses",
+                "description": "Node id to the address the entry node reaches it at; wins over the allocation's ip.",
+                "group": "Advanced",
+                "order": 6
+              },
+              "backend_ports": {
+                "type": "string",
+                "title": "Backend ports",
+                "description": "Ports a route may point at, lo-hi or one port. Set it: the node network limits addresses, not ports.",
+                "group": "Advanced",
+                "order": 7
+              }
+            }
+          }
+        },
         {
           "version": "0.2.1",
           "abi": "0.3",
