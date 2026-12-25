@@ -60,6 +60,8 @@ The module declares install options (ABI 0.2), so one prebuilt module fits any d
 
 Without this the poll converges within a minute. With it, a Pelican event triggers a reconcile at once. The webhook is only a **hint**: the plugin ignores the payload, re-lists the servers and publishes the result, so missed, repeated or reordered events are harmless. `on_timer` keeps running either way. The listener is a second exposed port on the entry node, which is why it is optional.
 
+**Private addresses:** the panel only delivers webhooks to public addresses. If the entry node's address is private (a LAN, VPN or tunnel address, or loopback), add it to the panel's `.env`, for example `APP_WEBHOOK_ALLOWED_HOSTS="10.0.0.0/8"` (names, addresses or CIDR ranges, comma separated), and restart the panel and its queue worker. Without it nothing is sent, the panel log says `Webhook #N was not delivered`, and routes only update on the timer.
+
 1. Start the controller with the webhook listener (off by default, its own bind and TLS): `--plugin-webhook-listen 0.0.0.0:8444 --plugin-webhook-tls-cert hooks.pem --plugin-webhook-tls-key hooks.key`.
 2. Enable the install's webhook: `POST /plugins/{id}/webhook` answers `{"token": "whk_...", "path": "/plugins/{id}/hook"}`. The token is shown once; calling it again rotates it.
 3. In the panel's admin area create a webhook (type *Regular*) with the endpoint `https://<entry node>:8444/plugins/{id}/hook`, a header `Authorization` with the value `Bearer whk_...`, and the events `eloquent.created: App\Models\Server`, `eloquent.updated: App\Models\Server` and `eloquent.deleted: App\Models\Server` (add the `Allocation` ones if you move allocations around). A transfer changes the server's node and allocation, which fires the `updated` event.
@@ -75,8 +77,13 @@ Without this the poll converges within a minute. With it, a Pelican event trigge
 - A node's `fqdn` is a DNS name (the panel's link to Wings), not an address the entry node can use, and the plugin cannot resolve DNS, so `node_addresses` stays configuration.
 - A key with Read on *Servers*, *Allocations* and *Nodes* works for both endpoints.
 
-**Against Pelican's source only** (panel commit `b7ea6d2`; fixtures `servers_list.json` and `servers_list_key_without_allocations.json` are written from `ServerData.php`, `AllocationData.php`, `Envelope.php`, `IncludeContext.php`, `PanelResponse.php`, `ServerState.php`, `ProcessWebhook.php`). Not seen on a live panel:
+**Against a locally run panel** (2026-12-25, panel commit `22397aa`, SQLite, 3 nodes and 250 seeded servers; no Wings daemon):
 
-- `status` is `null` or one of `installing`, `install_failed`, `reinstall_failed`, `suspended`, `restoring_backup`. Skipping every non-null value is right: none can serve players. (The live servers all had `null`.)
-- A key without Read on *Allocations* gets the include as a `null_resource`; the plugin reports an error and keeps the previous routes. The least privilege for the plugin is Read on *Servers* and *Allocations*; *Nodes* is not needed.
-- Webhooks: a configured header is sent as stored, as a JSON POST with a 30 s timeout. Event names are `eloquent.{created,updated,deleted}: App\Models\<Model>`. Which events a transfer fires has not been observed.
+- `status` is `null` or one of `installing`, `install_failed`, `reinstall_failed`, `suspended`, `restoring_backup`. The five non-null servers got no route, the other 245 did. The statuses were written into the database, not produced by a daemon.
+- A key with Read on only *Servers* and *Allocations* lists everything; *Nodes* is not needed. A key without Read on *Allocations* gets `200` with the include as a `null_resource`, and the plugin reports an error. A key without Read on *Servers* gets `403`.
+- Paging: the panel honours `per_page=100`; the plugin's listing read 250 servers in 3 pages (about 83 KB per full page).
+- Webhooks: a JSON POST with the configured header, subscribed by the names `eloquent.{created,updated,deleted}: App\Models\<Model>` (the body's `event` field is the short form, `updated: Server`). A completed transfer (the panel's own success handler) fires `updated: Server`; the old allocation is released without an `Allocation` event, so subscribe the `Server` events.
+
+**Against Pelican's source only:** the 30 s webhook timeout, and that a failed delivery of the *Regular* type is not retried.
+
+**Not verified:** a production panel with real Wings daemons.
