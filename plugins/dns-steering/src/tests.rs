@@ -99,6 +99,10 @@ struct FakeCf {
     fail_with: Option<u16>,
     /// Every call about this name is answered 500.
     fail_name: Option<String>,
+    /// Every PATCH and DELETE is answered 500.
+    fail_changes: bool,
+    /// The zone's name, appended to a name outside it, as Cloudflare does.
+    zone: Option<String>,
     next: usize,
 }
 
@@ -137,6 +141,9 @@ impl Http for FakeCf {
         if about.is_some() && about == self.fail_name {
             return refuse(500);
         }
+        if self.fail_changes && matches!(method, "PATCH" | "DELETE") {
+            return refuse(500);
+        }
         match method {
             "GET" => ok(Value::Array(
                 self.records
@@ -160,15 +167,21 @@ impl Http for FakeCf {
                     r.proxied = false;
                 } else {
                     self.next += 1;
+                    let mut name = b["name"].as_str().unwrap().to_string();
+                    if let Some(z) = self.zone.as_ref().filter(|z| !name.ends_with(z.as_str())) {
+                        name = format!("{name}.{z}");
+                    }
                     let mut r = rec(
                         &format!("new{}", self.next),
-                        b["name"].as_str().unwrap(),
+                        &name,
                         b["content"].as_str().unwrap(),
                         b["comment"].as_str().unwrap(),
                     );
                     assert_eq!(b["type"], r.ty.as_str());
                     r.ty = b["type"].as_str().unwrap().into();
+                    let created = json!({"id": r.id, "name": r.name});
                     self.records.push(r);
+                    return ok(created);
                 }
                 ok(json!({}))
             }
@@ -433,4 +446,38 @@ fn state_is_saved_only_when_it_changed() {
     tick(&cfg(), &mut h, &mut cf).unwrap();
     tick(&cfg(), &mut h, &mut cf).unwrap();
     assert_eq!(h.saves, 1);
+}
+
+#[test]
+fn a_name_outside_the_zone_leaves_no_record_behind_and_says_why() {
+    let mut h = host(
+        vec![
+            node("a", "203.0.113.1", true),
+            node("b", "203.0.113.2", true),
+        ],
+        true,
+    );
+    let mut cf = FakeCf {
+        zone: Some("example.net".into()),
+        ..FakeCf::default()
+    };
+    let err = tick(&cfg(), &mut h, &mut cf).unwrap_err();
+    assert!(err.contains("not in this zone"), "{err}");
+    assert!(cf.records.is_empty(), "{:?}", contents(&cf));
+}
+
+#[test]
+fn a_failing_change_ends_the_changes_at_that_name() {
+    let mut h = host(vec![node("a", "203.0.113.1", true)], true);
+    let stale: Vec<R> = (2..9)
+        .map(|i| own(&format!("x{i}"), &format!("203.0.113.{i}")))
+        .collect();
+    let mut cf = FakeCf {
+        records: stale,
+        fail_changes: true,
+        ..FakeCf::default()
+    };
+    tick(&cfg(), &mut h, &mut cf).unwrap_err();
+    let deletes = cf.calls.iter().filter(|c| c.starts_with("DELETE")).count();
+    assert_eq!(deletes, 1, "{:?}", cf.calls);
 }
