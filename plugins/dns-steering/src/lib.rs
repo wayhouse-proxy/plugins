@@ -212,7 +212,24 @@ fn reconcile<H: Http>(
     let mut added_all = true;
     for ip in want.iter().filter(|ip| !have.iter().any(|r| r.ip == **ip)) {
         match http.send("POST", &url, Some(&record_body(name, ip, ttl))) {
-            Ok(r) if succeeded(&r) => {}
+            Ok(r) if succeeded(&r) => {
+                // Cloudflare appends the zone to a name outside it: take that record back.
+                let made = r.body["result"]["name"].as_str();
+                if made.is_some_and(|n| !n.eq_ignore_ascii_case(name)) {
+                    fail(
+                        &mut out,
+                        "the name is not in this zone: nothing kept".into(),
+                    );
+                    if let Some(id) = r.body["result"]["id"].as_str().filter(|id| valid_id(id)) {
+                        match http.send("DELETE", &format!("{url}/{id}"), None) {
+                            Ok(x) if succeeded(&x) => {}
+                            _ => fail(&mut out, "delete the record it made by hand".into()),
+                        }
+                    }
+                    out.done = true;
+                    return out;
+                }
+            }
             // The first failure ends the adds at this name: the next would fail the same way and
             // use up the tick's calls.
             Ok(r) => {
@@ -239,9 +256,16 @@ fn reconcile<H: Http>(
             Some(&record_body(name, &r.ip, ttl)),
         ) {
             Ok(x) if succeeded(&x) => {}
-            Ok(x) => fail(&mut out, format!("updating {}: {}", r.ip, failure(&x))),
+            // One failure ends the updates here, so they cannot starve the next names.
+            Ok(x) => {
+                fail(&mut out, format!("updating {}: {}", r.ip, failure(&x)));
+                break;
+            }
             Err(e) if e == BUDGET_MSG => return out,
-            Err(e) => fail(&mut out, format!("updating {}: {e}", r.ip)),
+            Err(e) => {
+                fail(&mut out, format!("updating {}: {e}", r.ip));
+                break;
+            }
         }
     }
     // A name that could not get all its addresses does not lose any yet.
@@ -253,9 +277,15 @@ fn reconcile<H: Http>(
             }
             match http.send("DELETE", &format!("{url}/{}", r.id), None) {
                 Ok(x) if succeeded(&x) => {}
-                Ok(x) => fail(&mut out, format!("deleting {}: {}", r.ip, failure(&x))),
+                Ok(x) => {
+                    fail(&mut out, format!("deleting {}: {}", r.ip, failure(&x)));
+                    break;
+                }
                 Err(e) if e == BUDGET_MSG => return out,
-                Err(e) => fail(&mut out, format!("deleting {}: {e}", r.ip)),
+                Err(e) => {
+                    fail(&mut out, format!("deleting {}: {e}", r.ip));
+                    break;
+                }
             }
         }
     }
